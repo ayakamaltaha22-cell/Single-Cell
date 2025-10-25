@@ -1,0 +1,84 @@
+# Augment the repo with executable entry points and produce per-folder zip files.
+import os, stat, zipfile, pathlib, textwrap, json
+
+root = pathlib.Path("/mnt/data/single-cell-dl-benchmark")
+
+# 1) Add executable shell entry point
+run_sh = root/"run_smoke.sh"
+run_sh.write_text(textwrap.dedent("""
+#!/usr/bin/env bash
+set -euo pipefail
+
+python -m venv .venv
+source .venv/bin/activate
+pip install -U pip
+pip install -r requirements.txt
+
+python scripts/fetch_data.py --dataset pbmc10x --tiny
+python scripts/run_experiment.py --dataset pbmc10x --technique attention_scCross --tiny --epochs 1
+python scripts/collate_results.py
+python scripts/make_tables_from_results.py --out results/aggregate/tables.xlsx
+
+echo "Smoke run completed. Results at results/aggregate/"
+""").lstrip())
+# mark executable
+os.chmod(run_sh, os.stat(run_sh).st_mode | stat.S_IEXEC)
+
+# 2) Add Windows batch entry point
+run_bat = root/"run_smoke.bat"
+run_bat.write_text(textwrap.dedent(r"""
+@echo off
+setlocal enabledelayedexpansion
+python -m venv .venv
+call .venv\Scripts\activate
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+python scripts\fetch_data.py --dataset pbmc10x --tiny
+python scripts\run_experiment.py --dataset pbmc10x --technique attention_scCross --tiny --epochs 1
+python scripts\collate_results.py
+python scripts\make_tables_from_results.py --out results\aggregate\tables.xlsx
+echo Smoke run completed. Results at results\aggregate\
+""").lstrip())
+
+# 3) Create per-folder zips
+def zip_dir(dir_path: pathlib.Path, zip_path: pathlib.Path, base_prefix_len: int):
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        for p in dir_path.rglob("*"):
+            if p.is_file():
+                z.write(p, p.relative_to(dir_path.parent))
+
+# Mapping of folder -> zip name
+folders = {
+    "configs": "/mnt/data/configs.zip",
+    "adapters": "/mnt/data/adapters.zip",
+    "src": "/mnt/data/src.zip",
+    "scripts": "/mnt/data/scripts.zip",
+    "tests": "/mnt/data/tests.zip",
+    ".github": "/mnt/data/github-workflows.zip",
+    "notebooks": "/mnt/data/notebooks.zip",
+    "results": "/mnt/data/results_placeholder.zip",
+}
+
+for folder, zname in folders.items():
+    p = root/folder
+    if p.exists():
+        zip_dir(p, pathlib.Path(zname), len(str(root)))
+
+# 4) Also zip top-level "docs" style files
+docs_zip = pathlib.Path("/mnt/data/docs.zip")
+with zipfile.ZipFile(docs_zip, "w", compression=zipfile.ZIP_DEFLATED) as z:
+    for fname in ["README.md","REPRODUCIBILITY.md","DATA.md","LICENSE","CITATION.cff","pyproject.toml","requirements.txt","Dockerfile","Makefile",".gitignore","run_smoke.sh","run_smoke.bat"]:
+        z.write(root/fname, pathlib.Path("single-cell-dl-benchmark")/fname)
+
+# 5) Recreate a fresh full-repo zip including the new scripts
+full_zip = pathlib.Path("/mnt/data/single-cell-dl-benchmark_full.zip")
+with zipfile.ZipFile(full_zip, "w", compression=zipfile.ZIP_DEFLATED) as z:
+    for p in root.rglob("*"):
+        if p.is_file():
+            z.write(p, p.relative_to(root.parent))
+
+{
+    "full_repo": str(full_zip),
+    "docs": str(docs_zip),
+    "per_folder": folders
+}
